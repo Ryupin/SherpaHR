@@ -1,13 +1,17 @@
 <?php
 declare(strict_types=1);
 
-final class ApiError extends RuntimeException {}
+final class ApiError extends RuntimeException
+{
+}
 
 final class Application
 {
     private int $userId = 1;
 
-    public function __construct(private PDO $db) {}
+    public function __construct(private PDO $db)
+    {
+    }
 
     public function run(): void
     {
@@ -23,10 +27,10 @@ final class Application
             }
             // Local demonstration only: this is a persona selector, not authentication.
             $header = $_SERVER['HTTP_X_DEMO_USER'] ?? '1';
-            if (!ctype_digit($header) || !$this->one('SELECT id FROM users WHERE id = ?', [(int) $header])) {
+            if (!ctype_digit($header) || !$this->one('SELECT id FROM users WHERE id = ?', [(int)$header])) {
                 throw new ApiError('Неизвестный демо-пользователь', 401);
             }
-            $this->userId = (int) $header;
+            $this->userId = (int)$header;
             $this->dispatch($method, $path);
         } catch (ApiError $error) {
             http_response_code($error->getCode());
@@ -49,19 +53,177 @@ final class Application
             ]);
             return;
         }
+
+        if ($method === 'GET' && $path === '/api/overview') {
+            // Получаем активные проекты, которыми владеет пользователь.
+            $projects = $this->all(
+                'SELECT id
+                        FROM projects
+                        WHERE owner_id = ?
+                        AND archived = 0
+                        ORDER BY id',
+                [$this->userId]
+            );
+
+            // Пользователь не владеет активными проектами.
+            if (!$projects) {
+                $this->respond([
+                    'is_manager' => false,
+                    'projects' => [],
+                    'tasks' => [],
+                ]);
+                return;
+            }
+
+            // Подготавливаем состояние проектов.
+            // Пока считаем, что проблем нет.
+            $projectAttention = [];
+            $projectPriorities = [];
+
+            foreach ($projects as $project) {
+                $projectId = (int)$project['id'];
+
+                $projectAttention[$projectId] = [
+                    'project_id' => $projectId,
+                    'attention_level' => 'normal',
+                ];
+
+                $projectPriorities[$projectId] = 0;
+            }
+
+            // Получаем задачи активных проектов пользователя.
+            $tasks = $this->all(
+                'SELECT
+                        t.id,
+                        t.project_id,
+                        t.title,
+                        t.status,
+                        t.assignee_id,
+                        t.due_at,
+                        p.name AS project_name,
+                        u.name AS assignee_name
+                     FROM tasks t
+                     JOIN projects p ON p.id = t.project_id
+                     LEFT JOIN users u ON u.id = t.assignee_id
+                     WHERE p.owner_id = ?
+                       AND p.archived = 0
+                     ORDER BY t.project_id, t.id',
+                [$this->userId]
+            );
+
+            $now = gmdate('Y-m-d\TH:i:s\Z');
+
+            $attentionLevels = [
+                0 => 'normal',
+                1 => 'unassigned',
+                2 => 'blocked',
+                3 => 'overdue',
+            ];
+
+            $attentionTasks = [];
+
+            // Определяем проблемы задач
+            foreach ($tasks as $task) {
+                if ($task['status'] === 'done') {
+                    continue;
+                }
+
+                $isOverdue = (
+                    $task['due_at'] !== null
+                    && $task['due_at'] < $now
+                );
+                $isBlocked = $task['status'] === 'blocked';
+                $isUnassigned = $task['assignee_id'] === null;
+
+                if (!$isOverdue && !$isBlocked && !$isUnassigned) {
+                    continue;
+                }
+
+                $projectId = (int)$task['project_id'];
+
+                // Определяем уровень внимания для проекта.
+                $priority = 0;
+
+                if ($isUnassigned)
+                    $priority = 1;
+
+                if ($isBlocked)
+                    $priority = 2;
+
+                if ($isOverdue)
+                    $priority = 3;
+
+                if ($priority > $projectPriorities[$projectId]) {
+                    $projectPriorities[$projectId] = $priority;
+                    $projectAttention[$projectId]['attention_level'] = $attentionLevels[$priority];
+                }
+
+                // Добавляем задачу в итоговый список.
+                $task['id'] = (int)$task['id'];
+                $task['project_id'] = $projectId;
+
+                if ($task['assignee_id'] !== null)
+                    $task['assignee_id'] = (int)$task['assignee_id'];
+
+                $task['is_overdue'] = $isOverdue;
+                $task['is_blocked'] = $isBlocked;
+                $task['is_unassigned'] = $isUnassigned;
+
+                $attentionTasks[] = $task;
+            }
+
+            // Сначала просроченные, затем заблокированные, затем задачи без исполнителя.
+            usort($attentionTasks, static function (array $a, array $b): int {
+                $priorityA = $a['is_overdue']
+                    ? 3
+                    : ($a['is_blocked'] ? 2 : 1);
+
+                $priorityB = $b['is_overdue']
+                    ? 3
+                    : ($b['is_blocked'] ? 2 : 1);
+
+                if ($priorityA !== $priorityB) {
+                    return $priorityB <=> $priorityA;
+                }
+
+                $dueA = $a['due_at'] ?? '9999-12-31T23:59:59Z';
+                $dueB = $b['due_at'] ?? '9999-12-31T23:59:59Z';
+
+                $dueOrder = strcmp($dueA, $dueB);
+
+                if ($dueOrder !== 0)
+                    return $dueOrder;
+
+                return $a['id'] <=> $b['id'];
+            });
+
+            $this->respond([
+                'is_manager' => true,
+                'projects' => array_values($projectAttention),
+                'tasks' => $attentionTasks,
+            ]);
+
+            return;
+        }
+
         if ($method === 'GET' && $path === '/api/projects') {
             $projects = $this->all('SELECT p.*, (SELECT COUNT(*) FROM tasks t WHERE t.project_id=p.id) AS task_count FROM projects p JOIN project_members m ON m.project_id=p.id WHERE m.user_id=? ORDER BY p.archived,p.id', [$this->userId]);
             foreach ($projects as &$project) {
-                $project['archived'] = (bool) $project['archived'];
+                $project['archived'] = (bool)$project['archived'];
                 $project['members'] = $this->all('SELECT u.* FROM users u JOIN project_members m ON m.user_id=u.id WHERE m.project_id=? ORDER BY u.id', [$project['id']]);
             }
             $this->respond($projects);
             return;
         }
         if (preg_match('#^/api/projects/(\d+)/tasks$#', $path, $match)) {
-            $project = $this->project((int) $match[1]);
+            $project = $this->project((int)$match[1]);
             if ($method === 'GET') {
-                $this->respond($this->all('SELECT t.* FROM tasks t JOIN users u ON u.id=t.assignee_id WHERE t.project_id=? ORDER BY t.id', [$project['id']]));
+                $this->respond(
+                    $this->all(
+                        'SELECT t.* FROM tasks t WHERE t.project_id=? ORDER BY t.id',
+                        [$project['id']]
+                    )
+                );
                 return;
             }
             if ($method === 'POST') {
@@ -70,12 +232,12 @@ final class Application
                 $fields = $this->validateTask($data, $project['id'], false);
                 $stmt = $this->db->prepare('INSERT INTO tasks (project_id,title,description,status,assignee_id,due_at,updated_at) VALUES (?,?,?,?,?,?,?)');
                 $stmt->execute([$project['id'], $fields['title'], $fields['description'], $fields['status'], $fields['assignee_id'], $fields['due_at'], gmdate('Y-m-d\TH:i:s\Z')]);
-                $this->respond($this->task((int) $this->db->lastInsertId()), 201);
+                $this->respond($this->task((int)$this->db->lastInsertId()), 201);
                 return;
             }
         }
         if (preg_match('#^/api/tasks/(\d+)$#', $path, $match)) {
-            $task = $this->task((int) $match[1]);
+            $task = $this->task((int)$match[1]);
             if ($method === 'GET') {
                 $task['comments'] = $this->all('SELECT c.*, u.name AS author FROM comments c JOIN users u ON u.id=c.user_id WHERE task_id=? ORDER BY c.id', [$task['id']]);
                 $this->respond($task);
@@ -99,11 +261,35 @@ final class Application
             }
         }
         if ($method === 'POST' && preg_match('#^/api/tasks/(\d+)/comments$#', $path, $match)) {
-            $task = $this->task((int) $match[1]);
+            $task = $this->task((int)$match[1]);
             $this->writable($this->project($task['project_id']));
             $data = $this->input();
-            $this->text($data['body'] ?? null, 'Комментарий', 5000, true);
-            throw new ApiError('Добавление комментариев пока не реализовано', 501);
+            $body = $this->text($data['body'] ?? null, 'Комментарий', 2000, true);
+            $createdAt = gmdate('Y-m-d\TH:i:s\Z');
+
+            $stmt = $this->db->prepare(
+                'INSERT INTO comments (task_id, user_id, body, created_at) VALUES (?, ?, ?, ?)');
+
+            $stmt->execute([
+                $task['id'],
+                $this->userId,
+                $body,
+                $createdAt,
+            ]);
+
+            $commentId = (int)$this->db->lastInsertId();
+
+            $comment = $this->one(
+                'SELECT c.*, u.name AS author FROM comments c JOIN users u ON u.id = c.user_id WHERE c.id = ?',
+                [$commentId]
+            );
+
+            if (!$comment) {
+                throw new RuntimeException('Не удалось получить созданный комментарий');
+            }
+
+            $this->respond($comment, 201);
+            return;
         }
         throw new ApiError('Маршрут не найден', 404);
     }
@@ -153,19 +339,37 @@ final class Application
 
     private function text(mixed $value, string $name, int $max, bool $required): string
     {
-        if (!is_string($value) || ($required && trim($value) === '') || strlen($value) > $max) {
-            throw new ApiError($name . ': некорректная строка или превышен лимит байтов ' . $max, 422);
+        if (!is_string($value)) {
+            throw new ApiError($name . ': некорректная строка', 422);
         }
+
+        $length = grapheme_strlen($value);
+
+        if (
+            $length === false
+            || ($required && trim($value) === '')
+            || $length > $max
+        ) {
+            throw new ApiError(
+                $name . ': некорректная строка или превышен лимит ' . $max . ' символов',
+                422
+            );
+        }
+
         return trim($value);
     }
 
     private function input(): array
     {
-        if ((int) ($_SERVER['CONTENT_LENGTH'] ?? 0) > 32768) {
+        $maxBodyBytes = 256 * 1024; // 256 КБ
+
+        if ((int)($_SERVER['CONTENT_LENGTH'] ?? 0) > $maxBodyBytes) {
             throw new ApiError('Слишком большой запрос', 413);
         }
-        $raw = file_get_contents('php://input', false, null, 0, 32769);
-        if (strlen($raw) > 32768) {
+
+        $raw = file_get_contents('php://input', false, null, 0, $maxBodyBytes + 1);
+
+        if (strlen($raw) > $maxBodyBytes) {
             throw new ApiError('Слишком большой запрос', 413);
         }
         try {

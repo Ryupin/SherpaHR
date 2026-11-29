@@ -17,7 +17,13 @@ fclose($socket);
 $base = 'http://' . $address;
 $environment = getenv();
 $environment['DB_PATH'] = $directory . '/test.sqlite';
-$environment['SEED_NOW'] = '2026-11-11T08:00:00Z';
+
+$seedNow = gmdate('Y-m-d\TH:i:s\Z');
+$expectedTask1DueAt = (new DateTimeImmutable($seedNow))
+    ->modify('+1 day')
+    ->format('Y-m-d\TH:i:s\Z');
+$environment['SEED_NOW'] = $seedNow;
+
 $process = proc_open([PHP_BINARY, '-S', $address, __DIR__ . '/../router.php'],
     [0 => ['pipe', 'r'], 1 => ['file', $directory . '/server.log', 'a'], 2 => ['file', $directory . '/server.log', 'a']],
     $pipes, dirname(__DIR__, 2), $environment);
@@ -65,10 +71,78 @@ try {
     check($ready, 'server starts with fresh SQLite');
     [$status, $response] = request('GET', '/api/context');
     check($status === 200 && $response['data']['user']['id'] === 1, 'default persona is Anna');
-    check($response['data']['seeded_at'] === '2026-11-11T08:00:00Z', 'seed clock can be reproduced');
+    check($response['data']['seeded_at'] === $seedNow, 'seed clock can be reproduced');
     [$status, $response] = request('GET', '/api/projects');
     check($status === 200 && array_column($response['data'], 'id') === [1, 2, 3, 4], 'Anna sees only her projects');
     check($response['data'][3]['archived'] === true, 'archive marker is boolean');
+    [$status, $response] = request('GET', '/api/overview');
+    check(
+        $status === 200 && $response['data']['is_manager'] === true,
+        'project owner sees attention overview'
+    );
+    $overview = $response['data'];
+    check(
+        array_column($overview['projects'], 'project_id') === [1, 2, 3],
+        'overview includes only Anna active owned projects'
+    );
+    check(
+        array_column($overview['tasks'], 'id') === [5, 2, 1, 7],
+        'overview returns unique attention tasks in priority order'
+    );
+    $overviewById = [];
+    foreach ($overview['tasks'] as $task) {
+        $overviewById[$task['id']] = $task;
+    }
+    check(
+        $overviewById[5]['is_overdue'] === true
+        && $overviewById[5]['is_blocked'] === true,
+        'task with multiple problems is returned once with multiple flags'
+    );
+    check(
+        $overviewById[7]['is_unassigned'] === true
+        && $overviewById[7]['assignee_name'] === null,
+        'overview retains task without assignee'
+    );
+    check(
+        $overviewById[2]['is_overdue'] === true
+        && $overviewById[2]['is_blocked'] === false,
+        'overdue task is identified'
+    );
+    check(
+        ($overviewById[3] ?? null) === null,
+        'completed task is not included in overview'
+    );
+    $levels = [];
+    foreach ($overview['projects'] as $project) {
+        $levels[$project['project_id']] = $project['attention_level'];
+    }
+    check(
+        $levels === [
+            1 => 'overdue',
+            2 => 'overdue',
+            3 => 'normal',
+        ],
+        'project attention uses maximum severity'
+    );
+    [$status, $response] = request('GET', '/api/overview', null, 2);
+    check(
+        $status === 200
+        && $response['data']['is_manager'] === false
+        && $response['data']['tasks'] === [],
+        'project member without owned projects has no overview'
+    );
+    [$status, $response] = request('GET', '/api/overview', null, 3);
+    check(
+        $status === 200
+        && $response['data']['is_manager'] === true,
+        'owner of one active project sees overview'
+    );
+    check(
+        array_column($response['data']['projects'], 'project_id') === [5]
+        && array_column($response['data']['tasks'], 'id') === [11],
+        'overview does not include projects where Vera is only a member'
+    );
+
     [$status, $response] = request('GET', '/api/projects', null, 2);
     check(array_column($response['data'], 'id') === [1, 2, 4], 'Boris has different membership');
     [$status, $response] = request('GET', '/api/projects', null, 3);
@@ -81,7 +155,7 @@ try {
     check(request('POST', '/api/projects/5/tasks', ['title' => 'Forbidden'])[0] === 404, 'hidden project cannot receive tasks');
     [$status, $response] = request('GET', '/api/tasks/1');
     check($status === 200 && count($response['data']['comments']) === 2, 'task detail includes discussion');
-    check($response['data']['due_at'] === '2026-11-12T08:00:00Z', 'deadline relative to initial seed');
+    check($response['data']['due_at'] === $expectedTask1DueAt, 'deadline relative to initial seed');
     check(request('POST', '/api/projects/4/tasks', ['title' => 'No'])[0] === 409, 'archive rejects task creation');
     check(request('PATCH', '/api/tasks/10', ['title' => 'No', 'version' => 1])[0] === 409, 'archive rejects task edits');
     check(request('POST', '/api/tasks/10/comments', ['body' => 'No'])[0] === 409, 'archive rejects comments');

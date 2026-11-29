@@ -5,3 +5,34 @@ export interface Task { id: number; project_id: number; title: string; descripti
 export interface Comment { id: number; task_id: number; user_id: number; body: string; created_at: string; author: string }
 export interface TaskDetail extends Task { comments: Comment[] }
 export interface Context { user: User; users: User[]; server_now: string; seeded_at: string }
+
+export type ProjectAttentionLevel =
+    | 'normal'
+    | 'unassigned'
+    | 'blocked'
+    | 'overdue';
+
+export interface OverviewTask {
+    id: number;
+    project_id: number;
+    title: string;
+    status: TaskStatus;
+    assignee_id: number | null;
+    assignee_name: string | null;
+    project_name: string;
+    due_at: string | null;
+    is_overdue: boolean;
+    is_blocked: boolean;
+    is_unassigned: boolean;
+}
+
+export interface ProjectAttention {
+    project_id: number;
+    attention_level: ProjectAttentionLevel;
+}
+
+export interface OverviewResponse {
+    is_manager: boolean;
+    projects: ProjectAttention[];
+    tasks: OverviewTask[];
+}
