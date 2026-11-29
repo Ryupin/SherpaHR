@@ -1,13 +1,17 @@
 <?php
 declare(strict_types=1);
 
-final class ApiError extends RuntimeException {}
+final class ApiError extends RuntimeException
+{
+}
 
 final class Application
 {
     private int $userId = 1;
 
-    public function __construct(private PDO $db) {}
+    public function __construct(private PDO $db)
+    {
+    }
 
     public function run(): void
     {
@@ -23,10 +27,10 @@ final class Application
             }
             // Local demonstration only: this is a persona selector, not authentication.
             $header = $_SERVER['HTTP_X_DEMO_USER'] ?? '1';
-            if (!ctype_digit($header) || !$this->one('SELECT id FROM users WHERE id = ?', [(int) $header])) {
+            if (!ctype_digit($header) || !$this->one('SELECT id FROM users WHERE id = ?', [(int)$header])) {
                 throw new ApiError('Неизвестный демо-пользователь', 401);
             }
-            $this->userId = (int) $header;
+            $this->userId = (int)$header;
             $this->dispatch($method, $path);
         } catch (ApiError $error) {
             http_response_code($error->getCode());
@@ -52,16 +56,21 @@ final class Application
         if ($method === 'GET' && $path === '/api/projects') {
             $projects = $this->all('SELECT p.*, (SELECT COUNT(*) FROM tasks t WHERE t.project_id=p.id) AS task_count FROM projects p JOIN project_members m ON m.project_id=p.id WHERE m.user_id=? ORDER BY p.archived,p.id', [$this->userId]);
             foreach ($projects as &$project) {
-                $project['archived'] = (bool) $project['archived'];
+                $project['archived'] = (bool)$project['archived'];
                 $project['members'] = $this->all('SELECT u.* FROM users u JOIN project_members m ON m.user_id=u.id WHERE m.project_id=? ORDER BY u.id', [$project['id']]);
             }
             $this->respond($projects);
             return;
         }
         if (preg_match('#^/api/projects/(\d+)/tasks$#', $path, $match)) {
-            $project = $this->project((int) $match[1]);
+            $project = $this->project((int)$match[1]);
             if ($method === 'GET') {
-                $this->respond($this->all('SELECT t.* FROM tasks t JOIN users u ON u.id=t.assignee_id WHERE t.project_id=? ORDER BY t.id', [$project['id']]));
+                $this->respond(
+                    $this->all(
+                        'SELECT t.* FROM tasks t WHERE t.project_id=? ORDER BY t.id',
+                        [$project['id']]
+                    )
+                );
                 return;
             }
             if ($method === 'POST') {
@@ -70,12 +79,12 @@ final class Application
                 $fields = $this->validateTask($data, $project['id'], false);
                 $stmt = $this->db->prepare('INSERT INTO tasks (project_id,title,description,status,assignee_id,due_at,updated_at) VALUES (?,?,?,?,?,?,?)');
                 $stmt->execute([$project['id'], $fields['title'], $fields['description'], $fields['status'], $fields['assignee_id'], $fields['due_at'], gmdate('Y-m-d\TH:i:s\Z')]);
-                $this->respond($this->task((int) $this->db->lastInsertId()), 201);
+                $this->respond($this->task((int)$this->db->lastInsertId()), 201);
                 return;
             }
         }
         if (preg_match('#^/api/tasks/(\d+)$#', $path, $match)) {
-            $task = $this->task((int) $match[1]);
+            $task = $this->task((int)$match[1]);
             if ($method === 'GET') {
                 $task['comments'] = $this->all('SELECT c.*, u.name AS author FROM comments c JOIN users u ON u.id=c.user_id WHERE task_id=? ORDER BY c.id', [$task['id']]);
                 $this->respond($task);
@@ -99,11 +108,35 @@ final class Application
             }
         }
         if ($method === 'POST' && preg_match('#^/api/tasks/(\d+)/comments$#', $path, $match)) {
-            $task = $this->task((int) $match[1]);
+            $task = $this->task((int)$match[1]);
             $this->writable($this->project($task['project_id']));
             $data = $this->input();
-            $this->text($data['body'] ?? null, 'Комментарий', 5000, true);
-            throw new ApiError('Добавление комментариев пока не реализовано', 501);
+            $body = $this->text($data['body'] ?? null, 'Комментарий', 5000, true);
+            $createdAt = gmdate('Y-m-d\TH:i:s\Z');
+
+            $stmt = $this->db->prepare(
+                'INSERT INTO comments (task_id, user_id, body, created_at) VALUES (?, ?, ?, ?)');
+
+            $stmt->execute([
+                $task['id'],
+                $this->userId,
+                $body,
+                $createdAt,
+            ]);
+
+            $commentId = (int)$this->db->lastInsertId();
+
+            $comment = $this->one(
+                'SELECT c.*, u.name AS author FROM comments c JOIN users u ON u.id = c.user_id WHERE c.id = ?',
+                [$commentId]
+            );
+
+            if (!$comment) {
+                throw new RuntimeException('Не удалось получить созданный комментарий');
+            }
+
+            $this->respond($comment, 201);
+            return;
         }
         throw new ApiError('Маршрут не найден', 404);
     }
@@ -161,7 +194,7 @@ final class Application
 
     private function input(): array
     {
-        if ((int) ($_SERVER['CONTENT_LENGTH'] ?? 0) > 32768) {
+        if ((int)($_SERVER['CONTENT_LENGTH'] ?? 0) > 32768) {
             throw new ApiError('Слишком большой запрос', 413);
         }
         $raw = file_get_contents('php://input', false, null, 0, 32769);
