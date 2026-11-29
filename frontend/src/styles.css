@@ -621,6 +621,14 @@ fieldset {
     color: #87939b;
 }
 
+.field-counter {
+    display: block;
+    margin-top: 4px;
+    color: #74808a;
+    font-size: 11px;
+    text-align: right;
+}
+
 @media (max-width: 1150px) {
     .sidebar {
         width: 210px;

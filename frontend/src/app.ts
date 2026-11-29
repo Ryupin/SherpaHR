@@ -44,7 +44,6 @@ export class AppComponent {
         {value: 'blocked', label: 'Заблокирована'}, {value: 'done', label: 'Готово'},
     ];
 
-
     overview = signal<OverviewResponse | null>(null);
     isManager = computed(
         () => this.overview()?.is_manager ?? false
@@ -61,6 +60,20 @@ export class AppComponent {
     unassignedCount = computed(
         () => this.overviewTasks().filter(task => task.is_unassigned).length
     );
+
+    readonly limits = {
+        title: 200,
+        description: 10000,
+        comment: 2000,
+    };
+
+    private readonly graphemeSegmenter = new Intl.Segmenter('ru', {
+        granularity: 'grapheme',
+    });
+
+    graphemeCount(value: string): number {
+        return Array.from(this.graphemeSegmenter.segment(value)).length;
+    }
 
     constructor() {
         void this.load();
@@ -178,7 +191,15 @@ export class AppComponent {
 
     async saveTask(): Promise<void> {
         const project = this.project();
-        if (!project || this.saving()) return;
+        if (
+            !project
+            || this.saving()
+            || !this.draft.title.trim()
+            || this.graphemeCount(this.draft.title) > this.limits.title
+            || this.graphemeCount(this.draft.description) > this.limits.description
+        ) {
+            return;
+        }
         const userId = this.api.userId;
         const generation = this.detailGeneration;
         const existing = this.detail();
@@ -217,7 +238,14 @@ export class AppComponent {
 
     async addComment(): Promise<void> {
         const task = this.detail();
-        if (!task || this.saving()) return;
+        if (
+            !task
+            || this.saving()
+            || !this.comment.trim()
+            || this.graphemeCount(this.comment) > this.limits.comment
+        ) {
+            return;
+        }
         const generation = this.detailGeneration;
         this.saving.set(true);
         this.error.set('');

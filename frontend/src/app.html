@@ -177,9 +177,23 @@
             </div>
             <form (ngSubmit)="saveTask()">
                 <fieldset [disabled]="project()?.archived || saving()">
-                    <label>Название<input name="title" [(ngModel)]="draft.title" required maxlength="200"></label>
-                    <label>Описание<textarea name="description" [(ngModel)]="draft.description" rows="4"
-                                             maxlength="5000"></textarea></label>
+
+                    <label>Название
+                        <input name="title" [(ngModel)]="draft.title" required
+                               [attr.aria-describedby]="'title-count'">
+                        <small id="title-count" class="field-counter">
+                            {{ graphemeCount(draft.title) }} / {{ limits.title }} символов
+                        </small>
+
+                    </label>
+                    <label>Описание
+                        <textarea name="description" [(ngModel)]="draft.description" rows="4"
+                                  [attr.aria-describedby]="'description-count'"></textarea>
+                        <small id="description-count" class="field-counter">
+                            {{ graphemeCount(draft.description) }} / {{ limits.description }} символов
+                        </small>
+                    </label>
+
                     <div class="form-row"><label>Статус<select name="status" aria-label="Статус"
                                                                [(ngModel)]="draft.status">@for (s of statuses; track s.value) {
                         <option [value]="s.value">{{ s.label }}</option>
@@ -207,9 +221,18 @@
                         <p class="muted">Комментариев пока нет.</p>
                     }
                     @if (!project()?.archived) {
-                        <form (ngSubmit)="addComment()"><label>Комментарий<textarea name="comment" [(ngModel)]="comment"
-                                                                                    rows="3" required maxlength="2000"
-                                                                                    [disabled]="saving()"></textarea></label>
+                        <form (ngSubmit)="addComment()">
+                            <label>Комментарий
+                                <textarea name="comment"
+                                          [(ngModel)]="comment"
+                                          rows="3"
+                                          required
+                                          [disabled]="saving()"
+                                          [attr.aria-describedby]="'comment-count'"></textarea>
+                                <small id="comment-count" class="field-counter">
+                                    {{ graphemeCount(comment) }} / {{ limits.comment }} символов
+                                </small>
+                            </label>
                             <button type="submit" [disabled]="!comment.trim() || saving()">Добавить комментарий</button>
                         </form>
                     }

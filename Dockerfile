@@ -6,6 +6,10 @@ COPY frontend/ ./
 RUN npm run build
 
 FROM php:8.4-cli-bookworm
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends libicu-dev \
+    && docker-php-ext-install intl \
+    && rm -rf /var/lib/apt/lists/*
 RUN php -r 'exit(in_array("sqlite", PDO::getAvailableDrivers(), true) ? 0 : 1);'
 WORKDIR /app
 COPY --chown=www-data:www-data backend/ backend/

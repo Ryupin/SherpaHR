@@ -264,7 +264,7 @@ final class Application
             $task = $this->task((int)$match[1]);
             $this->writable($this->project($task['project_id']));
             $data = $this->input();
-            $body = $this->text($data['body'] ?? null, 'Комментарий', 5000, true);
+            $body = $this->text($data['body'] ?? null, 'Комментарий', 2000, true);
             $createdAt = gmdate('Y-m-d\TH:i:s\Z');
 
             $stmt = $this->db->prepare(
@@ -339,19 +339,37 @@ final class Application
 
     private function text(mixed $value, string $name, int $max, bool $required): string
     {
-        if (!is_string($value) || ($required && trim($value) === '') || strlen($value) > $max) {
-            throw new ApiError($name . ': некорректная строка или превышен лимит байтов ' . $max, 422);
+        if (!is_string($value)) {
+            throw new ApiError($name . ': некорректная строка', 422);
         }
+
+        $length = grapheme_strlen($value);
+
+        if (
+            $length === false
+            || ($required && trim($value) === '')
+            || $length > $max
+        ) {
+            throw new ApiError(
+                $name . ': некорректная строка или превышен лимит ' . $max . ' символов',
+                422
+            );
+        }
+
         return trim($value);
     }
 
     private function input(): array
     {
-        if ((int)($_SERVER['CONTENT_LENGTH'] ?? 0) > 32768) {
+        $maxBodyBytes = 256 * 1024; // 256 КБ
+
+        if ((int)($_SERVER['CONTENT_LENGTH'] ?? 0) > $maxBodyBytes) {
             throw new ApiError('Слишком большой запрос', 413);
         }
-        $raw = file_get_contents('php://input', false, null, 0, 32769);
-        if (strlen($raw) > 32768) {
+
+        $raw = file_get_contents('php://input', false, null, 0, $maxBodyBytes + 1);
+
+        if (strlen($raw) > $maxBodyBytes) {
             throw new ApiError('Слишком большой запрос', 413);
         }
         try {
