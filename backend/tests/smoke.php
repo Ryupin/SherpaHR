@@ -68,6 +68,74 @@ try {
     check($response['data']['seeded_at'] === '2026-11-11T08:00:00Z', 'seed clock can be reproduced');
     [$status, $response] = request('GET', '/api/projects');
     check($status === 200 && array_column($response['data'], 'id') === [1, 2, 3, 4], 'Anna sees only her projects');
+    [$status, $response] = request('GET', '/api/overview');
+    check(
+        $status === 200 && $response['data']['is_manager'] === true,
+        'project owner sees attention overview'
+    );
+    $overview = $response['data'];
+    check(
+        array_column($overview['projects'], 'project_id') === [1, 2, 3],
+        'overview includes only Anna active owned projects'
+    );
+    check(
+        array_column($overview['tasks'], 'id') === [5, 2, 1, 7],
+        'overview returns unique attention tasks in priority order'
+    );
+    $overviewById = [];
+    foreach ($overview['tasks'] as $task) {
+        $overviewById[$task['id']] = $task;
+    }
+    check(
+        $overviewById[5]['is_overdue'] === true
+        && $overviewById[5]['is_blocked'] === true,
+        'task with multiple problems is returned once with multiple flags'
+    );
+    check(
+        $overviewById[7]['is_unassigned'] === true
+        && $overviewById[7]['assignee_name'] === null,
+        'overview retains task without assignee'
+    );
+    check(
+        $overviewById[2]['is_overdue'] === true
+        && $overviewById[2]['is_blocked'] === false,
+        'overdue task is identified'
+    );
+    check(
+        ($overviewById[3] ?? null) === null,
+        'completed task is not included in overview'
+    );
+    $levels = [];
+    foreach ($overview['projects'] as $project) {
+        $levels[$project['project_id']] = $project['attention_level'];
+    }
+    check(
+        $levels === [
+            1 => 'overdue',
+            2 => 'overdue',
+            3 => 'normal',
+        ],
+        'project attention uses maximum severity'
+    );
+    [$status, $response] = request('GET', '/api/overview', null, 2);
+    check(
+        $status === 200
+        && $response['data']['is_manager'] === false
+        && $response['data']['tasks'] === [],
+        'project member without owned projects has no overview'
+    );
+    [$status, $response] = request('GET', '/api/overview', null, 3);
+    check(
+        $status === 200
+        && $response['data']['is_manager'] === true,
+        'owner of one active project sees overview'
+    );
+    check(
+        array_column($response['data']['projects'], 'project_id') === [5]
+        && array_column($response['data']['tasks'], 'id') === [11],
+        'overview does not include projects where Vera is only a member'
+    );
+
     check($response['data'][3]['archived'] === true, 'archive marker is boolean');
     [$status, $response] = request('GET', '/api/projects', null, 2);
     check(array_column($response['data'], 'id') === [1, 2, 4], 'Boris has different membership');

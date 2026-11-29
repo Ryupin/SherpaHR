@@ -53,6 +53,159 @@ final class Application
             ]);
             return;
         }
+
+        if ($method === 'GET' && $path === '/api/overview') {
+            // Получаем активные проекты, которыми владеет пользователь.
+            $projects = $this->all(
+                'SELECT id
+                        FROM projects
+                        WHERE owner_id = ?
+                        AND archived = 0
+                        ORDER BY id',
+                [$this->userId]
+            );
+
+            // Пользователь не владеет активными проектами.
+            if (!$projects) {
+                $this->respond([
+                    'is_manager' => false,
+                    'projects' => [],
+                    'tasks' => [],
+                ]);
+                return;
+            }
+
+            // Подготавливаем состояние проектов.
+            // Пока считаем, что проблем нет.
+            $projectAttention = [];
+            $projectPriorities = [];
+
+            foreach ($projects as $project) {
+                $projectId = (int)$project['id'];
+
+                $projectAttention[$projectId] = [
+                    'project_id' => $projectId,
+                    'attention_level' => 'normal',
+                ];
+
+                $projectPriorities[$projectId] = 0;
+            }
+
+            // Получаем задачи активных проектов пользователя.
+            $tasks = $this->all(
+                'SELECT
+                        t.id,
+                        t.project_id,
+                        t.title,
+                        t.status,
+                        t.assignee_id,
+                        t.due_at,
+                        p.name AS project_name,
+                        u.name AS assignee_name
+                     FROM tasks t
+                     JOIN projects p ON p.id = t.project_id
+                     LEFT JOIN users u ON u.id = t.assignee_id
+                     WHERE p.owner_id = ?
+                       AND p.archived = 0
+                     ORDER BY t.project_id, t.id',
+                [$this->userId]
+            );
+
+            $now = gmdate('Y-m-d\TH:i:s\Z');
+
+            $attentionLevels = [
+                0 => 'normal',
+                1 => 'unassigned',
+                2 => 'blocked',
+                3 => 'overdue',
+            ];
+
+            $attentionTasks = [];
+
+            // Определяем проблемы задач
+            foreach ($tasks as $task) {
+                if ($task['status'] === 'done') {
+                    continue;
+                }
+
+                $isOverdue = (
+                    $task['due_at'] !== null
+                    && $task['due_at'] < $now
+                );
+                $isBlocked = $task['status'] === 'blocked';
+                $isUnassigned = $task['assignee_id'] === null;
+
+                if (!$isOverdue && !$isBlocked && !$isUnassigned) {
+                    continue;
+                }
+
+                $projectId = (int)$task['project_id'];
+
+                // Определяем уровень внимания для проекта.
+                $priority = 0;
+
+                if ($isUnassigned)
+                    $priority = 1;
+
+                if ($isBlocked)
+                    $priority = 2;
+
+                if ($isOverdue)
+                    $priority = 3;
+
+                if ($priority > $projectPriorities[$projectId]) {
+                    $projectPriorities[$projectId] = $priority;
+                    $projectAttention[$projectId]['attention_level'] = $attentionLevels[$priority];
+                }
+
+                // Добавляем задачу в итоговый список.
+                $task['id'] = (int)$task['id'];
+                $task['project_id'] = $projectId;
+
+                if ($task['assignee_id'] !== null)
+                    $task['assignee_id'] = (int)$task['assignee_id'];
+
+                $task['is_overdue'] = $isOverdue;
+                $task['is_blocked'] = $isBlocked;
+                $task['is_unassigned'] = $isUnassigned;
+
+                $attentionTasks[] = $task;
+            }
+
+            // Сначала просроченные, затем заблокированные, затем задачи без исполнителя.
+            usort($attentionTasks, static function (array $a, array $b): int {
+                $priorityA = $a['is_overdue']
+                    ? 3
+                    : ($a['is_blocked'] ? 2 : 1);
+
+                $priorityB = $b['is_overdue']
+                    ? 3
+                    : ($b['is_blocked'] ? 2 : 1);
+
+                if ($priorityA !== $priorityB) {
+                    return $priorityB <=> $priorityA;
+                }
+
+                $dueA = $a['due_at'] ?? '9999-12-31T23:59:59Z';
+                $dueB = $b['due_at'] ?? '9999-12-31T23:59:59Z';
+
+                $dueOrder = strcmp($dueA, $dueB);
+
+                if ($dueOrder !== 0)
+                    return $dueOrder;
+
+                return $a['id'] <=> $b['id'];
+            });
+
+            $this->respond([
+                'is_manager' => true,
+                'projects' => array_values($projectAttention),
+                'tasks' => $attentionTasks,
+            ]);
+
+            return;
+        }
+
         if ($method === 'GET' && $path === '/api/projects') {
             $projects = $this->all('SELECT p.*, (SELECT COUNT(*) FROM tasks t WHERE t.project_id=p.id) AS task_count FROM projects p JOIN project_members m ON m.project_id=p.id WHERE m.user_id=? ORDER BY p.archived,p.id', [$this->userId]);
             foreach ($projects as &$project) {
